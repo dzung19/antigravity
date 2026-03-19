@@ -68,6 +68,43 @@ https://drive.google.com/file/d/1K8_A6Jh3gMqwRnaQJ2O2IoQeV9Zt1l-V/view?usp=drive
 **15. Bắt thông báo FCM khi app đang bị "Killed" (Vuốt tắt hoàn toàn)?**
 * **Đáp án:** Lúc này hàm `onMessageReceived` không chạy. Hệ điều hành tự hiện thông báo. Khi user bấm vào, data sẽ được nhét vào `Intent` mở `MainActivity`. Ta phải vào hàm `onCreate` để lấy `intent.extras` ra.
 
+# Bộ Câu Hỏi Phỏng Vấn Android Mid/Senior: Coroutines & Flow (Thực Chiến Hệ Thống)
+
+Tài liệu này tập trung vào các bài toán thực tế khi làm việc với Flow: Áp lực dữ liệu (Backpressure), Tích hợp code cũ (Legacy API), và Tối ưu luồng (Thread Optimization).
+
+## Câu 1: Xử lý Backpressure (Emitter phát quá nhanh so với Collector)
+**Tình huống:** Flow cập nhật tốc độ mạng 100 lần/giây, nhưng UI mất 0.5 giây để vẽ lại biểu đồ.
+**Bản chất & Giải pháp:**
+* **`buffer()`:** Xếp hàng toàn bộ data. Dùng khi không được phép mất dữ liệu (như ghi Log, giao dịch). Rủi ro tràn RAM nếu buffer đầy.
+* **`collectLatest()`:** Hủy (Cancel) block xử lý hiện tại nếu có data mới. Thích hợp cho Network Request (như Search), nhưng **KHÔNG** hợp để vẽ UI vì việc vẽ có thể bị hủy liên tục dẫn đến màn hình trống.
+* **`conflate()` (Tối ưu cho UI State):** Bỏ qua các giá trị trung gian. Trong lúc UI đang mất 0.5s để vẽ, các data lao tới sẽ bị drop. Khi vẽ xong, nó lấy giá trị **mới nhất** để vẽ frame tiếp theo. Đảm bảo UI luôn mượt và hiển thị thông tin cập nhật nhất.
+
+## Câu 2: Tích hợp Callback cũ vào kiến trúc Flow (Legacy Integration)
+**Tình huống:** Thư viện Native (C/Go) hoặc thư viện cũ chỉ hỗ trợ Callback (`onConnected`, `onDisconnected`), làm sao bọc thành Flow an toàn?
+**Giải pháp ghi điểm:**
+Sử dụng **`callbackFlow { }`** kết hợp với `awaitClose { }`.
+* `callbackFlow` cho phép tạo cầu nối giữa thế giới dựa trên Callback và thế giới Coroutine. Dùng `trySend(data)` để đẩy data từ Callback vào Flow.
+* **Điểm Senior:** Bắt buộc phải dùng khối **`awaitClose { unregisterListener() }`** ở cuối. Khi ViewModel bị hủy (hoặc collector ngưng thu thập), `awaitClose` sẽ tự động chạy để gỡ bỏ listener, triệt tiêu hoàn toàn rủi ro rò rỉ bộ nhớ (Memory Leak).
+
+## Câu 3: Gộp nhiều luồng dữ liệu (Combining Flows cho UI)
+**Tình huống:** Giao diện cần cập nhật mỗi khi có thay đổi từ `userFlow` (Tài khoản) HOẶC `serverFlow` (Danh sách máy chủ).
+**Giải pháp ghi điểm:**
+Sử dụng toán tử **`combine`**. 
+* **Tại sao không dùng `zip`?** `zip` bắt buộc phải ghép theo cặp 1-1. Nếu User nâng cấp VIP mà danh sách Server chưa có bản cập nhật mới, `zip` sẽ đứng im chờ, dẫn đến mất data.
+* **Bản chất `combine`:** Lưu giữ giá trị mới nhất của mọi luồng. Chỉ cần 1 luồng phát data mới, nó sẽ lấy data đó ghép ngay với giá trị mới nhất của luồng kia để đẩy ra UI.
+
+## Câu 4: Exception Transparency (Sự minh bạch ngoại lệ trong Flow)
+**Tình huống:** Bắt lỗi `NullPointerException` xảy ra trong quá trình Parse Data để update UI.
+**Bản chất (Cạm bẫy):** Toán tử `.catch { }` **CHỈ** bắt được lỗi từ phía trên nó (Upstream). Nếu bạn đặt logic parse data vào bên trong khối `.collect { ... }` (nằm dưới `catch`), lỗi sẽ văng ra làm crash app và `catch` bị "mù".
+**Giải pháp ghi điểm:**
+Tuyệt đối không viết logic phức tạp trong `collect`. Hãy đẩy logic đó lên toán tử **`onEach { ... }`**, sau đó mới gọi **`.catch { ... }`**, và cuối cùng là `.collect()` rỗng. Khi đó, `catch` sẽ "tóm" được toàn bộ lỗi từ API cho tới logic UI.
+
+## Câu 5: Tối ưu UI với `Dispatchers.Main` vs `Dispatchers.Main.immediate`
+**Tình huống:** Giải thích lý do Google luôn dùng `Main.immediate` trong `viewModelScope` và Jetpack Compose.
+**Bản chất:**
+* `Dispatchers.Main`: Luôn luôn đẩy khối code xuống cuối hàng đợi Message Queue (`Handler.post()`) dù bạn đang đứng ở Main Thread. Gây trễ ít nhất 1 frame hình.
+* `Dispatchers.Main.immediate`: Kiểm tra luồng hiện tại. Nếu đã ở Main Thread, nó bỏ qua việc xếp hàng và **chạy đồng bộ (synchronously) ngay lập tức**. Điều này giúp UI cập nhật tức thời, ngăn chặn hiện tượng nhấp nháy (flicker) trên màn hình.
+
 **16. (Câu hỏi mới) ANR là gì? Bạn xử lý ANR như thế nào?**
 * **Đáp án:** ANR (App Not Responding) xảy ra khi luồng chính (Main Thread) bị chặn quá 5 giây. 
     * **Cách Debug:** Đọc log trên Firebase Crashlytics hoặc xuất file `traces.txt` từ thiết bị để xem đoạn code nào đang "chiếm" Main Thread. 
